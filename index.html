@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>⚔️ DAVI E GOLIAS · 5 PEDRAS ⚔️</title>
+    <style>
+        body {
+            margin: 0;
+            background: #0b0c12;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            font-family: 'Courier New', monospace;
+        }
+        canvas {
+            border: 6px solid #3f3f5e;
+            image-rendering: crisp-edges;
+            image-rendering: pixelated;
+            background: #0a1420;
+            box-shadow: 0 0 0 2px #6a5e4e;
+        }
+        .info {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            color: #d4c9b8;
+            font-size: 15px;
+            background: #1f262a;
+            padding: 12px 18px;
+            border-left: 6px solid #eab308;
+            box-shadow: 4px 4px 0 #00000055;
+            letter-spacing: 1px;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas" width="800" height="400"></canvas>
+    <div class="info">
+        🪨 DAVI & GOLIAS · 5 PEDRAS · COLETE NO CHÃO 🪨 <br>
+        ← → : ANDAR · ESPAÇO (segurar) GIRAR FUNDA / SOLTAR ATIRAR <br>
+        ✦ ACERTE O CAPACETE · PEDRAS NO CHÃO RENASCEM! · TECLA R : REINICIAR
+    </div>
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        ctx.imageSmoothingEnabled = false;
+
+        // --- CONSTANTES ---
+        const GROUND_Y = 340;
+        const DAVID_WIDTH = 16;
+        const DAVID_HEIGHT = 28;
+        const GOLIAS_WIDTH = 44;
+        const GOLIAS_HEIGHT = 60;
+
+        // --- ESTADO DO JOGO ---
+        let gameState = 'playing'; // playing, win, lose
+        let davidX = 70;
+        const DAVID_MIN_X = 30;
+        const DAVID_MAX_X = 260;
+        const DAVID_Y = GROUND_Y - DAVID_HEIGHT;
+
+        let goliasX = 650;
+        let goliasY = GROUND_Y - GOLIAS_HEIGHT;
+        let goliasSpeed = 0.34;
+        let goliasDefeated = false;
+
+        // --- ANIMAÇÃO DA QUEDA ---
+        let fallFrame = 0;
+        const FALL_DURATION = 20;
+        let fallActive = false;
+
+        // --- PEDRA ATIRADA ---
+        let stoneActive = false;
+        let stoneX = 0, stoneY = 0;
+        let stoneVX = 0, stoneVY = 0;
+        const GRAVITY = 0.21;
+
+        // --- SISTEMA DE 5 PEDRAS ---
+        let stoneCount = 5;               // pedras no inventário
+        let stonesOnGround = [];          // pedras no chão { x, y, active }
+        let stonesSpawned = false;       // controle para não gerar infinitamente
+
+        // --- CARGA DA FUNDA ---
+        let charge = 0;
+        let spacePressed = false;
+        let spaceWasPressed = false;
+
+        // --- TECLAS ---
+        let leftPressed = false, rightPressed = false;
+
+        // --- ÁREA DO CAPACETE ---
+        const HELMET_WIDTH = 18;
+        const HELMET_HEIGHT = 12;
+        const HELMET_OFFSET_X = (GOLIAS_WIDTH - HELMET_WIDTH) / 2;
+        const HELMET_OFFSET_Y = -8;
+
+        // --- SOM RETRÔ ---
+        function playBeep(type) {
+            try {
+                const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = 'square';
+                osc.frequency.value = type === 'shoot' ? 540 : (type === 'hit' ? 980 : 220);
+                gain.gain.value = 0.1;
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.12);
+            } catch(e) {}
+        }
+
+        // --- FUNÇÃO PARA CRIAR NOVAS PEDRAS NO CHÃO ---
+        function spawnGroundStones() {
+            stonesOnGround = []; // limpa as antigas
+            for (let i = 0; i < 5; i++) {
+                stonesOnGround.push({
+                    x: 70 + Math.floor(Math.random() * 200), // entre 70 e 270
+                    y: GROUND_Y - 10,                        // em cima do chão
+                    active: true
+                });
+            }
+            stonesSpawned = true;
+        }
+
+        // --- REINICIAR ---
+        function resetGame() {
+            gameState = 'playing';
+            davidX = 70;
+            goliasX = 650;
+            goliasDefeated = false;
+            fallActive = false;
+            fallFrame = 0;
+            stoneActive = false;
+            charge = 0;
+            leftPressed = false;
+            rightPressed = false;
+            spacePressed = false;
+            spaceWasPressed = false;
+            
+            // reinicia o sistema de pedras
+            stoneCount = 5;
+            stonesOnGround = [];
+            stonesSpawned = false;
+        }
+
+        // --- EVENTOS DE TECLADO ---
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowLeft') { leftPressed = true; e.preventDefault(); }
+            if (e.key === 'ArrowRight') { rightPressed = true; e.preventDefault(); }
+            if (e.key === ' ') { spacePressed = true; e.preventDefault(); }
+            if (e.key === 'r' || e.key === 'R') resetGame();
+        });
+        window.addEventListener('keyup', (e) => {
+            if (e.key === 'ArrowLeft') leftPressed = false;
+            if (e.key === 'ArrowRight') rightPressed = false;
+            if (e.key === ' ') { spacePressed = false; e.preventDefault(); }
+        });
+
+        // --- ATUALIZAÇÃO ---
+        function update() {
+            if (gameState === 'win' || gameState === 'lose') {
+                if (gameState === 'win' && fallActive) {
+                    fallFrame++;
+                    if (fallFrame >= FALL_DURATION) fallActive = false;
+                }
+                return;
+            }
+
+            // MOVIMENTO DAVI
+            if (leftPressed) davidX = Math.max(DAVID_MIN_X, davidX - 2.6);
+            if (rightPressed) davidX = Math.min(DAVID_MAX_X, davidX + 2.6);
+
+            // GOLIAS ANDA
+            if (!goliasDefeated) {
+                goliasX -= goliasSpeed;
+                if (goliasX < 60) goliasX = 60;
+            }
+
+            // COLISÃO CORPO A CORPO (DERROTA)
+            if (!goliasDefeated &&
+                davidX + DAVID_WIDTH > goliasX && 
+                davidX < goliasX + GOLIAS_WIDTH && 
+                DAVID_Y + DAVID_HEIGHT > goliasY + 5) {
+                gameState = 'lose';
+                playBeep('lose');
+            }
+
+            // --- COLETA DE PEDRAS NO CHÃO ---
+            for (let i = 0; i < stonesOnGround.length; i++) {
+                const stone = stonesOnGround[i];
+                if (stone.active) {
+                    // colisão simples: Davi encosta na pedra
+                    if (davidX + DAVID_WIDTH > stone.x - 4 && 
+                        davidX < stone.x + 4 && 
+                        DAVID_Y + DAVID_HEIGHT > stone.y - 4 && 
+                        DAVID_Y < stone.y + 4) {
+                        stone.active = false; // remove
+                        stoneCount++;          // +1 pedra
+                        playBeep('shoot');     // som de coleta (mesmo do tiro)
+                    }
+                }
+            }
+
+            // se todas as pedras do chão foram coletadas, libera para gerar de novo
+            const anyStoneActive = stonesOnGround.some(s => s.active);
+            if (!anyStoneActive) stonesSpawned = false;
+
+            // --- SISTEMA DE TIRO (só se tiver pedras) ---
+            if (spacePressed) {
+                if (!spaceWasPressed) charge = 0.18;
+                else charge = Math.min(1.0, charge + 0.022);
+                spaceWasPressed = true;
+            } else {
+                if (spaceWasPressed && charge > 0.15 && !stoneActive && gameState === 'playing' && stoneCount > 0) {
+                    // DISPARA PEDRA
+                    stoneActive = true;
+                    stoneX = davidX + DAVID_WIDTH/2;
+                    stoneY = DAVID_Y + 6;
+                    stoneVX = 5.8 + charge * 3.2;
+                    stoneVY = -5.2 - charge * 3.8;
+                    stoneCount--; // consome uma pedra
+                    playBeep('shoot');
+
+                    // Se acabaram as pedras, gera novas no chão (se ainda não tem nenhuma)
+                    if (stoneCount === 0 && !stonesSpawned) {
+                        spawnGroundStones();
+                    }
+                }
+                spaceWasPressed = false;
+                charge = 0;
+            }
+
+            // --- MOVIMENTO DA PEDRA ATIRADA ---
+            if (stoneActive) {
+                stoneX += stoneVX;
+                stoneY += stoneVY;
+                stoneVY += GRAVITY;
+
+                if (stoneY > 400 || stoneX > 800 || stoneX < 0) stoneActive = false;
+
+                // COLISÃO COM O CAPACETE
+                if (stoneActive && !goliasDefeated) {
+                    let helmetX = goliasX + HELMET_OFFSET_X;
+                    let helmetY = goliasY + HELMET_OFFSET_Y;
+                    if (stoneX > helmetX && stoneX < helmetX + HELMET_WIDTH &&
+                        stoneY > helmetY && stoneY < helmetY + HELMET_HEIGHT) {
+                        goliasDefeated = true;
+                        fallActive = true;
+                        fallFrame = 0;
+                        stoneActive = false;
+                        playBeep('hit');
+                    }
+                }
+            }
+
+            // --- QUEDA DO GIGANTE ---
+            if (fallActive) {
+                fallFrame++;
+                if (fallFrame >= FALL_DURATION) {
+                    fallActive = false;
+                    gameState = 'win';
+                }
+            }
+        }
+
+        // --- DESENHO ---
+        function draw() {
+            ctx.clearRect(0, 0, 800, 400);
+
+            // CÉU
+            ctx.fillStyle = '#181e2c';
+            ctx.fillRect(0, 0, 800, GROUND_Y - 10);
+            ctx.fillStyle = '#2a3342';
+            for (let i = 0; i < 12; i++) {
+                ctx.fillRect(i * 70, 40, 4, 4);
+            }
+
+            // CHÃO
+            ctx.fillStyle = '#5b4e3b';
+            ctx.fillRect(0, GROUND_Y, 800, 60);
+            ctx.fillStyle = '#7a6248';
+            for (let i=0;i<20;i++) {
+                ctx.fillRect(i*40 + 5, GROUND_Y-2, 8, 4);
+            }
+            ctx.fillStyle = '#3a2e24';
+            ctx.fillRect(0, GROUND_Y+4, 800, 8);
+
+            // --- DAVI ---
+            ctx.fillStyle = '#3c8fbc';
+            ctx.fillRect(davidX, DAVID_Y, DAVID_WIDTH, DAVID_HEIGHT);
+            ctx.fillStyle = '#b48b5a';
+            ctx.fillRect(davidX, DAVID_Y+16, DAVID_WIDTH, 3);
+            ctx.fillStyle = '#7a5a3c';
+            ctx.fillRect(davidX+2, DAVID_Y+22, 3, 6);
+            ctx.fillRect(davidX+11, DAVID_Y+22, 3, 6);
+            ctx.fillStyle = '#f0d8a0';
+            ctx.fillRect(davidX+12, DAVID_Y+10, 4, 4);
+            ctx.fillStyle = '#8f6b4c';
+            ctx.fillRect(davidX+14, DAVID_Y+8, 2, 6);
+            ctx.fillStyle = '#b87333';
+            ctx.fillRect(davidX+4, DAVID_Y-2, 8, 4);
+            ctx.fillStyle = '#fadfad';
+            ctx.fillRect(davidX+6, DAVID_Y+2, 4, 4);
+            ctx.fillStyle = '#0a0a0a';
+            ctx.fillRect(davidX+7, DAVID_Y+3, 1, 1);
+
+            // funda girando
+            if (spacePressed && charge > 0 && gameState === 'playing' && stoneCount > 0) {
+                ctx.strokeStyle = '#ffe08c';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.arc(davidX+8, DAVID_Y+10, 10 + charge*14, 0, Math.PI*2);
+                ctx.stroke();
+                ctx.fillStyle = '#fff1c1';
+                ctx.fillRect(davidX+18, DAVID_Y+4, 2, 2);
+            }
+
+            // --- GOLIAS (vivo ou caindo) ---
+            if (goliasDefeated) {
+                // queda
+                let progress = Math.min(1, fallFrame / FALL_DURATION);
+                let fallY = goliasY + progress * 25;
+                let fallHeight = Math.max(10, GOLIAS_HEIGHT * (1 - progress * 0.5));
+                let fallWidth = GOLIAS_WIDTH + progress * 10;
+                let fallX = goliasX - progress * 8;
+
+                ctx.fillStyle = '#7a5a4b';
+                ctx.fillRect(fallX, fallY, fallWidth, fallHeight);
+                ctx.fillStyle = '#a5896a';
+                ctx.fillRect(fallX+4, fallY+4, fallWidth-8, 12);
+                ctx.fillStyle = '#b3a68f';
+                let helmetX = fallX + HELMET_OFFSET_X - 2;
+                let helmetY = fallY - 2;
+                ctx.fillRect(helmetX, helmetY, HELMET_WIDTH-2, 6);
+                ctx.fillStyle = '#c04040';
+                ctx.fillRect(helmetX+4, helmetY-2, 4, 4);
+                ctx.fillStyle = '#6f4e2e';
+                ctx.fillRect(fallX-14, fallY+10, 10, 18);
+                ctx.fillStyle = '#5d4a36';
+                ctx.fillRect(fallX-6, fallY-2, 3, 40);
+                
+                if (!fallActive && gameState === 'win') {
+                    ctx.fillStyle = '#aaa';
+                    for (let i=0;i<6;i++) ctx.fillRect(fallX + i*8, GROUND_Y-6, 3, 3);
+                }
+            } else {
+                // Golias de pé
+                ctx.fillStyle = '#7a5a4b';
+                ctx.fillRect(goliasX, goliasY, GOLIAS_WIDTH, GOLIAS_HEIGHT);
+                ctx.fillStyle = '#a5896a';
+                ctx.fillRect(goliasX+4, goliasY+8, GOLIAS_WIDTH-8, 18);
+                ctx.fillStyle = '#c49a6c';
+                ctx.fillRect(goliasX, goliasY+34, GOLIAS_WIDTH, 6);
+                ctx.fillStyle = '#6b4e3a';
+                ctx.fillRect(goliasX+6, goliasY+46, 8, 14);
+                ctx.fillRect(goliasX+30, goliasY+46, 8, 14);
+                
+                let helmetX = goliasX + HELMET_OFFSET_X;
+                let helmetY = goliasY + HELMET_OFFSET_Y;
+                ctx.fillStyle = '#b3a68f';
+                ctx.fillRect(helmetX, helmetY, HELMET_WIDTH, HELMET_HEIGHT);
+                ctx.fillStyle = '#c04040';
+                ctx.fillRect(helmetX+6, helmetY-4, 6, 6);
+                ctx.fillStyle = '#d44';
+                ctx.fillRect(helmetX+4, helmetY+2, 2, 2);
+                ctx.fillRect(helmetX+12, helmetY+2, 2, 2);
+                
+                ctx.fillStyle = '#6f4e2e';
+                ctx.fillRect(goliasX-12, goliasY+16, 14, 28);
+                ctx.fillStyle = '#c59a6b';
+                ctx.fillRect(goliasX-10, goliasY+20, 8, 20);
+                ctx.fillStyle = '#5d4a36';
+                ctx.fillRect(goliasX-4, goliasY-4, 4, 70);
+                ctx.fillStyle = '#bbb';
+                ctx.fillRect(goliasX-3, goliasY-8, 2, 12);
+            }
+
+            // --- PEDRA ATIRADA ---
+            if (stoneActive) {
+                ctx.fillStyle = '#eaeaea';
+                ctx.fillRect(stoneX-3, stoneY-3, 6, 6);
+                ctx.fillStyle = '#c0c0c0';
+                ctx.fillRect(stoneX-5, stoneY-5, 2, 2);
+            }
+
+            // --- PEDRAS NO CHÃO (COLETÁVEIS) ---
+            ctx.fillStyle = '#ac9e8a';
+            for (let stone of stonesOnGround) {
+                if (stone.active) {
+                    ctx.fillRect(stone.x-3, stone.y-2, 6, 4);
+                    ctx.fillStyle = '#8a7a64';
+                    ctx.fillRect(stone.x-2, stone.y-3, 4, 6);
+                    ctx.fillStyle = '#ac9e8a'; // reset
+                }
+            }
+
+            // --- INDICADOR DE PEDRAS (5 pedras) ---
+            ctx.fillStyle = '#f5e56b';
+            ctx.font = '16px "Courier New", monospace';
+            ctx.fillText('🪨 ' + stoneCount + '/5', 20, 50);
+            // desenha pedrinhas ao lado
+            for (let i = 0; i < stoneCount; i++) {
+                ctx.fillStyle = '#c0c0c0';
+                ctx.fillRect(80 + i * 14, 40, 6, 6);
+            }
+
+            // --- MENSAGENS ---
+            if (gameState === 'win' && !fallActive) {
+                ctx.fillStyle = '#f5e56b';
+                ctx.font = '28px "Courier New", monospace';
+                ctx.fillText('⚡ DAVI VENCEU! ⚡', 230, 160);
+                ctx.font = '16px "Courier New", monospace';
+                ctx.fillText('R → REVANCHE', 310, 240);
+                for (let i=0;i<8;i++) ctx.fillRect(180 + i*60, 280, 4, 4);
+            }
+            if (gameState === 'lose') {
+                ctx.fillStyle = '#c54c4c';
+                ctx.font = '28px "Courier New", monospace';
+                ctx.fillText('💀 GOLIAS VENCEU 💀', 210, 160);
+                ctx.font = '16px "Courier New", monospace';
+                ctx.fillText('R → TENTAR NOVAMENTE', 280, 240);
+            }
+
+            // --- INDICADOR DE CARGA ---
+            if (gameState === 'playing' && charge > 0.05 && stoneCount > 0) {
+                ctx.fillStyle = '#ffbb33';
+                ctx.font = '12px "Courier New"';
+                ctx.fillText('FORÇA: ' + Math.floor(charge * 100) + '%', davidX-10, DAVID_Y-20);
+            }
+
+            // --- ALERTA ---
+            if (gameState === 'playing' && !goliasDefeated) {
+                ctx.fillStyle = '#eab308';
+                ctx.font = '12px "Courier New"';
+                ctx.fillText('⚔️ GIGANTE AVANÇA ⚔️', 580, 50);
+            }
+        }
+
+        function gameLoop() {
+            update();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+        gameLoop();
+    </script>
+</body>
+</html>
